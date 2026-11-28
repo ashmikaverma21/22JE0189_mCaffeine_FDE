@@ -43,3 +43,24 @@ def get_conn():
 def ping() -> bool:
     with get_conn() as conn:
         return conn.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+
+
+def diagnose() -> str:
+    """When the pool can't connect it only says 'couldn't get a connection'. Open one direct connection
+    to get Postgres's real reason (bad password, unknown host, timeout...). The message never contains
+    the password."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    url = get_settings().database_url
+    try:
+        info = conninfo_to_dict(url)
+        where = f"host={info.get('host')} port={info.get('port')} user={info.get('user')} db={info.get('dbname')}"
+    except Exception as e:  # noqa: BLE001
+        return f"DATABASE_URL could not be parsed ({type(e).__name__}). Check for brackets or special characters."
+    try:
+        with psycopg.connect(url, connect_timeout=5) as c:
+            c.execute("SELECT 1")
+        return f"direct connection OK ({where}); the pool may still be starting"
+    except Exception as e:  # noqa: BLE001
+        return f"{type(e).__name__}: {str(e).strip()} [{where}]"

@@ -101,5 +101,5 @@ def health():
         db.ping()
         return {"status": "ok", "database": "ok"}
     except Exception as e:
-        log.error("health check failed: database unreachable: %s", e)
+        log.error("health check failed: database unreachable: %s | cause: %s", e, db.diagnose())
         return JSONResponse({"status": "error", "database": "unreachable"}, status_code=503)
