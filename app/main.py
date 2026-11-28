@@ -88,13 +88,14 @@ async def request_log(request: Request, call_next):
         return JSONResponse({"detail": f"Something went wrong on our side. Please try again (ref {rid})."},
                             status_code=500)
     ms = (time.perf_counter() - start) * 1000
-    if request.url.path != "/static" and not request.url.path.startswith("/static/"):
+    quiet = request.url.path.startswith("/static/") or (request.url.path == "/health" and response.status_code == 200)
+    if not quiet:   # Render polls /health every few seconds; only failed checks are worth a log line
         log.info("rid=%s %s %s -> %s (%.0f ms)", rid, request.method, request.url.path, response.status_code, ms)
     response.headers["X-Request-ID"] = rid
     return response
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     """OK only when the app is up AND the database answers. 503 otherwise."""
     try:
