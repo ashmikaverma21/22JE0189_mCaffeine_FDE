@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}{{ po.po_number or "Draft PO" }}{% endblock %}
+{% macro err(key) %}{% if fe.get(key) %}<small class="ferr">{{ fe[key] }}</small>{% endif %}{% endmacro %}
+{% block content %}
+<section class="card">
+  <div class="row-between">
+    <div>
+      <a class="muted" href="/pos">← All POs</a>
+      <h1>{{ po.po_number or "Draft PO (no number yet)" }} <span class="badge {{ po.status|lower }}">{{ po.status }}</span></h1>
+      <p class="muted">Created by {{ po.creator_name }} ({{ po.creator_username }}) · {{ po.created_at|dt }}
+        · Extraction: <strong>{{ {"text_layer": "read from PDF text", "manual": "manual entry", "ocr": "OCR"}[po.extraction_method] }}</strong></p>
+    </div>
+    {% if po.pdf_path %}<a class="btn ghost" href="/api/pos/{{ po.id }}/pdf" target="_blank" rel="noopener">View original PDF ↗</a>{% endif %}
+  </div>
+
+  {% if po.extraction_note and po.status in ("DRAFT",) %}
+    <div class="alert {{ 'warn' if po.extraction_method == 'manual' and po.pdf_path else 'info' }}">{{ po.extraction_note }}</div>
+  {% endif %}
+  {% if po.status == "REJECTED" %}
+    <div class="alert error"><strong>Rejected by {{ po.decided_by_username }}:</strong> {{ po.rejection_reason }}
+      {% if can_edit %}<br>Fix the PO below and submit it again.{% endif %}</div>
+  {% elif po.status == "APPROVED" %}
+    <div class="alert ok"><strong>Approved</strong> by {{ po.decided_by_username }} on {{ po.decided_at|dt }}.</div>
+  {% elif po.status == "SUBMITTED" %}
+    <div class="alert info">Submitted and waiting for an Approver. It's locked while it's being decided.
+      {% if own_submitted %}<br>You created this PO, so another Approver has to decide it.{% endif %}</div>
+  {% endif %}
+</section>
+
+<div class="grid">
+<section class="card">
+  <h2>PO details</h2>
+  {% set ro = "" if can_edit else "readonly" %}
+  <form id="po-form" class="po-form" onsubmit="return false">
+    <div class="fields">
+      <label>PO number <input data-field="po_number" name="po_number" value="{{ po.po_number or '' }}" {{ ro }}
+        class="{{ 'bad' if fe.get('po_number') }}">{{ err("po_number") }}</label>
+      <label>PO date (DD-MM-YYYY) <input data-field="po_date" name="po_date" value="{{ po.po_date|ddmmyyyy }}" placeholder="15-11-2026" {{ ro }}
+        class="{{ 'bad' if fe.get('po_date') }}">{{ err("po_date") }}</label>
+      <label class="wide">Vendor <input data-field="vendor_name" name="vendor_name" value="{{ po.vendor_name or '' }}" {{ ro }}
+        class="{{ 'bad' if fe.get('vendor_name') }}">{{ err("vendor_name") }}</label>
+    </div>
+
+    <h3>Line items</h3>
+    <table class="lines" id="lines">
+      <thead><tr><th>#</th><th>SKU</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price (₹)</th><th class="num">Line total (₹)</th>{% if can_edit %}<th></th>{% endif %}</tr></thead>
+      <tbody>
+      {% for ln in po.line_items %}{% set i = loop.index0 %}
+        <tr>
+          <td class="muted">{{ loop.index }}</td>
+          <td><input data-field="lines.{{i}}.sku" name="sku" value="{{ ln.sku or '' }}" {{ ro }}></td>
+          <td><input data-field="lines.{{i}}.description" name="description" value="{{ ln.description or '' }}" {{ ro }} class="{{ 'bad' if fe.get('lines.%d.description'|format(i)) }}">{{ err('lines.%d.description'|format(i)) }}</td>
+          <td><input data-field="lines.{{i}}.quantity" name="quantity" class="num {{ 'bad' if fe.get('lines.%d.quantity'|format(i)) }}" value="{{ ln.quantity|qty }}" {{ ro }}>{{ err('lines.%d.quantity'|format(i)) }}</td>
+          <td><input data-field="lines.{{i}}.unit_price" name="unit_price" class="num {{ 'bad' if fe.get('lines.%d.unit_price'|format(i)) }}" value="{{ ln.unit_price|plain }}" {{ ro }}>{{ err('lines.%d.unit_price'|format(i)) }}</td>
+          <td><input data-field="lines.{{i}}.line_total" name="line_total" class="num {{ 'bad' if fe.get('lines.%d.line_total'|format(i)) }}" value="{{ ln.line_total|plain }}" {{ ro }}>{{ err('lines.%d.line_total'|format(i)) }}</td>
+          {% if can_edit %}<td><button type="button" class="x" title="Remove line" onclick="removeLine(this)">×</button></td>{% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if can_edit %}<button type="button" class="btn ghost small" onclick="addLine()">+ Add line</button>{% endif %}
+    {% if not po.line_items and not can_edit %}<p class="muted">No line items.</p>{% endif %}
+
+    <div class="totals">
+      <div>Sum of line totals: <strong>{{ report.calculated_total|inr if report.calculated_total is not none else "—" }}</strong></div>
+      <label>PO total (as printed, ₹) <input data-field="document_total" name="document_total" class="num {{ 'bad' if fe.get('document_total') }}"
+        value="{{ po.document_total|plain }}" {{ ro }}>{{ err("document_total") }}</label>
+    </div>
+
+    {% if can_edit %}
+    <div class="actions">
+      <button type="button" class="btn ghost" id="save-btn">Save draft</button>
+      <button type="button" class="btn" id="submit-btn">{{ "Resubmit for approval" if po.status == "REJECTED" else "Submit for approval" }}</button>
+    </div>
+    {% endif %}
+  </form>
+</section>
+
+<aside>
+  <section class="card">
+    <h2>Checks</h2>
+    <ul class="checks">
+      {% for c in report.checks %}
+        <li class="{{ c.status }}"><span class="ico">{{ {"pass": "✓", "fail": "✗", "skipped": "–"}[c.status] }}</span>
+          <div><strong>{{ c.name }}</strong><br><span>{{ c.message }}</span></div></li>
+      {% endfor %}
+      <li class="{{ 'pass' if po.po_number else 'skipped' }}"><span class="ico">{{ "✓" if po.po_number else "–" }}</span>
+        <div><strong>No duplicates</strong><br><span>{{ "PO number is unique (enforced by the database)." if po.po_number else "Checked when a PO number is saved." }}</span></div></li>
+    </ul>
+    {% if can_edit %}<p class="muted small">Checks run again on the server when you save and when you submit.</p>{% endif %}
+  </section>
+
+  {% if can_decide %}
+  <section class="card decide">
+    <h2>Your decision</h2>
+    <label>Remark (optional for approval)<textarea id="remark" rows="2"></textarea></label>
+    <button class="btn ok" id="approve-btn">Approve</button>
+    <hr>
+    <label>Reason for rejection (required)<textarea id="reason" rows="3" data-field="reason"></textarea></label>
+    <button class="btn danger" id="reject-btn">Reject</button>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>History</h2>
+    <ol class="history">
+      {% for h in po.history %}
+        <li><strong>{{ h.action }}</strong> by {{ h.username }}
+          {% if h.from_status %}<span class="muted">({{ h.from_status }} → {{ h.to_status }})</span>{% endif %}
+          <br><span class="muted">{{ h.created_at|dt }}</span>
+          {% if h.remark %}<br><em>“{{ h.remark }}”</em>{% endif %}</li>
+      {% endfor %}
+    </ol>
+    <p class="muted small">History is append-only: entries can't be edited or deleted.</p>
+  </section>
+</aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const PO_ID = {{ po.id }};
+document.getElementById("save-btn")?.addEventListener("click", () => savePO(PO_ID, false));
+document.getElementById("submit-btn")?.addEventListener("click", () => savePO(PO_ID, true));
+document.getElementById("approve-btn")?.addEventListener("click", async () => {
+  if (!confirm("Approve this PO? This is final.")) return;
+  const r = await api(`/api/pos/${PO_ID}/approve`, { method: "POST", json: { remark: document.getElementById("remark").value } });
+  if (r.ok) location.reload(); else flash(r.data.detail, "error");
+});
+document.getElementById("reject-btn")?.addEventListener("click", async () => {
+  const r = await api(`/api/pos/${PO_ID}/reject`, { method: "POST", json: { reason: document.getElementById("reason").value } });
+  if (r.ok) location.reload(); else { flash(r.data.detail, "error"); highlight(r.data.field_errors); }
+});
+</script>
+{% endblock %}

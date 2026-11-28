@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}PO Tool{% endblock %} · PEP Brands</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/pos">PEP Brands <span>Purchase Orders</span></a>
+  {% if user %}
+  <nav>
+    <a href="/pos">All POs</a>
+    {% if user.is_creator %}<a class="btn small" href="/pos/new">+ New PO</a>{% endif %}
+    <span class="who">{{ user.full_name }} <em>({{ user.username }} · {{ user.roles|join(" + ") }})</em></span>
+    <a href="/logout">Log out</a>
+  </nav>
+  {% endif %}
+</header>
+<main>
+  <div id="flash" class="flash" hidden></div>
+  {% block content %}{% endblock %}
+</main>
+<script src="/static/app.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

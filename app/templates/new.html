@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}New PO{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>New purchase order</h1>
+  {% if not user.is_creator %}
+    <div class="alert error">Only Creators can create POs.</div>
+  {% else %}
+  <h2>Upload the PO PDF</h2>
+  <p class="muted">Digital PDFs are read automatically. Scanned or unreadable PDFs are stored, and you fill in the details by hand. Max 5 MB.</p>
+  <form id="upload-form">
+    <input type="file" id="pdf" name="file" accept="application/pdf,.pdf" required>
+    <button class="btn" type="submit" id="upload-btn">Upload and read</button>
+  </form>
+  <hr>
+  <h2>No PDF?</h2>
+  <p class="muted">Create an empty draft and type the details in.</p>
+  <button class="btn ghost" id="manual-btn">Enter manually</button>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById("upload-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = document.getElementById("pdf").files[0];
+  if (!f) return;
+  if (f.size > 5 * 1024 * 1024) { flash("That file is larger than 5 MB.", "error"); return; }
+  const btn = document.getElementById("upload-btn");
+  btn.disabled = true; btn.textContent = "Reading…";
+  const fd = new FormData(); fd.append("file", f);
+  const r = await api("/api/pos/upload", { method: "POST", body: fd });
+  btn.disabled = false; btn.textContent = "Upload and read";
+  if (r.ok) location.href = "/pos/" + r.data.id;
+  else flash(r.data.detail, "error");
+});
+document.getElementById("manual-btn")?.addEventListener("click", async () => {
+  const r = await api("/api/pos", { method: "POST", json: {} });
+  if (r.ok) location.href = "/pos/" + r.data.id; else flash(r.data.detail, "error");
+});
+</script>
+{% endblock %}

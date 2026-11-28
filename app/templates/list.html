@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Purchase Orders{% endblock %}
+{% macro table(rows, show_creator) %}
+<table class="list">
+  <thead><tr><th>PO number</th><th>Vendor</th><th>PO date</th><th class="num">PO total</th><th>Status</th>
+    {% if show_creator %}<th>Created by</th>{% endif %}<th>Updated</th></tr></thead>
+  <tbody>
+  {% for p in rows %}
+    <tr onclick="location.href='/pos/{{ p.id }}'">
+      <td><a href="/pos/{{ p.id }}">{{ p.po_number or "(no number yet)" }}</a></td>
+      <td>{{ p.vendor_name or "—" }}</td>
+      <td>{{ p.po_date|ddmmyyyy or "—" }}</td>
+      <td class="num">{{ p.document_total|inr or "—" }}</td>
+      <td><span class="badge {{ p.status|lower }}">{{ p.status }}</span></td>
+      {% if show_creator %}<td>{{ p.creator_username }}</td>{% endif %}
+      <td class="muted">{{ p.updated_at|dt }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endmacro %}
+{% block content %}
+{% if user.is_approver %}
+<section class="card">
+  <h2>Waiting for your decision <span class="count">{{ waiting|length }}</span></h2>
+  {% if waiting %}{{ table(waiting, true) }}{% else %}<p class="muted">Nothing is waiting for you.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if user.is_creator %}
+<section class="card">
+  <div class="row-between">
+    <h2>My purchase orders</h2>
+    <a class="btn" href="/pos/new">+ New PO</a>
+  </div>
+  {% if mine %}{{ table(mine, false) }}{% else %}<p class="muted">You haven't created any POs yet. Upload a PO PDF to start.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if user.is_approver %}
+<section class="card">
+  <h2>Other submitted and decided POs</h2>
+  {% if others %}{{ table(others, true) }}{% else %}<p class="muted">None yet.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}
