@@ -14,7 +14,7 @@
   </div>
 
   {% if po.extraction_note and po.status in ("DRAFT",) %}
-    <div class="alert {{ 'warn' if po.extraction_method == 'manual' and po.pdf_path else 'info' }}">{{ po.extraction_note }}</div>
+    <div class="alert {{ 'warn' if po.extraction_method in ('manual', 'ocr') and po.pdf_path else 'info' }}">{{ po.extraction_note }}</div>
   {% endif %}
   {% if po.status == "REJECTED" %}
     <div class="alert error"><strong>Rejected by {{ po.decided_by_username }}:</strong> {{ po.rejection_reason }}

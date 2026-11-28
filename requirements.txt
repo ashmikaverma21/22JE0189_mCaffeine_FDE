@@ -9,3 +9,5 @@ bcrypt==5.0.0
 pyjwt==2.15.1
 httpx==0.29.0
 pdfplumber==0.11.11
+# OCR fallback for scanned/garbled PDFs (runs in a child process, see app/ocr.py)
+rapidocr-onnxruntime==1.4.4
