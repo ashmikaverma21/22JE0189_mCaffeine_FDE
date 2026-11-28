@@ -13,7 +13,9 @@
     {% if po.pdf_path %}<a class="btn ghost" href="/api/pos/{{ po.id }}/pdf" target="_blank" rel="noopener">View original PDF ↗</a>{% endif %}
   </div>
 
-  {% if po.extraction_note and po.status in ("DRAFT",) %}
+  {% if ocr_pending %}
+    <div class="alert info" id="ocr-pending"><span class="spinner"></span> {{ po.extraction_note }}</div>
+  {% elif po.extraction_note and po.status in ("DRAFT",) %}
     <div class="alert {{ 'warn' if po.extraction_method in ('manual', 'ocr') and po.pdf_path else 'info' }}">{{ po.extraction_note }}</div>
   {% endif %}
   {% if po.status == "REJECTED" %}
@@ -119,6 +121,20 @@
 {% block scripts %}
 <script>
 const PO_ID = {{ po.id }};
+{% if ocr_pending %}
+// OCR runs in the background on the server; reload as soon as it has filled the draft in (or given up).
+(function poll(started) {
+  setTimeout(async () => {
+    const r = await api(`/api/pos/${PO_ID}`);
+    if (r.ok && r.data.extraction_note !== {{ po.extraction_note|tojson }}) { location.reload(); return; }
+    if (Date.now() - started > 180000) {
+      document.getElementById("ocr-pending").textContent = "OCR is taking too long. Please enter the details by hand.";
+      return;
+    }
+    poll(started);
+  }, 3000);
+})(Date.now());
+{% endif %}
 document.getElementById("save-btn")?.addEventListener("click", () => savePO(PO_ID, false));
 document.getElementById("submit-btn")?.addEventListener("click", () => savePO(PO_ID, true));
 document.getElementById("approve-btn")?.addEventListener("click", async () => {

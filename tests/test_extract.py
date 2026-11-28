@@ -72,6 +72,11 @@ except Exception:  # noqa: BLE001
 needs_ocr = pytest.mark.skipif(not HAS_OCR, reason="OCR engine not installed")
 
 
+@pytest.fixture(autouse=True)
+def _ocr_on(monkeypatch):
+    monkeypatch.setenv("OCR_ENABLED", "true")       # OCR is opt-in (off on the 512 MB free tier)
+
+
 @needs_ocr
 def test_sample_4_read_with_ocr():
     ex, clean, fmt, rep = _read("sample_4_garbled.pdf")

@@ -4,6 +4,7 @@ Run against a fresh database with the 4 seeded users:
     BASE_URL=http://localhost:8000 SAMPLES=/path/to/samples pytest -q tests/test_rules.py
 """
 import os
+import time
 import uuid
 
 import httpx
@@ -194,13 +195,31 @@ def test_samples_upload(users):
     r3 = _upload(c2, "sample_3_resent.pdf")                 # same PO-2026-001, other creator
     assert r3.status_code == 409 and "already exists" in r3.json()["detail"]
 
+    t0 = time.time()
     r4 = _upload(c1, "sample_4_garbled.pdf")
-    assert r4.status_code == 201
+    assert r4.status_code == 201 and time.time() - t0 < 10          # upload never waits for OCR
     po4 = c1.get(f"/api/pos/{r4.json()['id']}").json()
-    if r4.json()["readable"]:          # OCR available: read from the page image, never from the garbled text
-        assert po4["extraction_method"] == "ocr" and po4["po_number"] == "PO-2026-005" and po4["checks"]["ok"]
-    else:                              # no OCR: empty form for manual entry, never garbage
-        assert po4["po_number"] is None and po4["line_items"] == [] and po4["extraction_method"] == "manual"
+    assert po4["po_number"] is None and po4["line_items"] == []      # never filled with the garbled text
+    if r4.json()["ocr_pending"]:       # OCR fills the draft in the background
+        for _ in range(60):
+            po4 = c1.get(f"/api/pos/{r4.json()['id']}").json()
+            if po4["extraction_method"] == "ocr":
+                break
+            time.sleep(1)
+        assert po4["po_number"] == "PO-2026-005" and len(po4["line_items"]) == 4 and po4["checks"]["ok"]
+
+
+def test_user_save_wins_over_late_ocr(users):
+    c1 = users["creator1"]
+    r = _upload(c1, "test_scanned_sample1.pdf")                    # image-only scan of PO-2026-001
+    if not r.json().get("ocr_pending"):
+        pytest.skip("OCR not enabled")
+    po_id = r.json()["id"]
+    mine = good_po(f"PO-MINE-{uuid.uuid4().hex[:5]}")
+    assert c1.put(f"/api/pos/{po_id}", json=mine).status_code == 200   # typed before OCR finished
+    time.sleep(8)
+    po = c1.get(f"/api/pos/{po_id}").json()
+    assert po["po_number"] == mine["po_number"].upper() and po["extraction_method"] == "manual"
 
 
 def test_upload_rejects_non_pdf(users):

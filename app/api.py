@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from app import po_service
+from app import ocr, po_service
 from app.auth import COOKIE_NAME, User, authenticate, create_token, current_user
 from app.config import get_settings
 from app.errors import AppError, bad_request, unauthorized
@@ -96,15 +96,19 @@ async def upload(file: UploadFile = File(...), user: User = Depends(current_user
         raise bad_request("That file is larger than 5 MB. Please upload a smaller PDF.")
     if not data.startswith(b"%PDF-"):
         raise bad_request("That file isn't a PDF. Please upload the PO as a PDF.")
-    ex = extract_po(data)
+    ex = extract_po(data, allow_ocr=False)          # text layer only: fast
     log.info("upload user=%s file=%s bytes=%d readable=%s lines=%d", user.username, file.filename, len(data),
              ex.readable, len(ex.line_items))
-    note = ex.reason + ("" if not ex.warnings else " " + " ".join(ex.warnings))
+    ocr_later = not ex.readable and ocr.enabled()
+    note = po_service.OCR_PENDING if ocr_later else " ".join([ex.reason] + ex.warnings)
     po_id = po_service.create_po(user, to_raw_payload(ex) if ex.readable else {},
                                  pdf_bytes=data, pdf_filename=(file.filename or "po.pdf")[:200],
                                  extraction_method=ex.method, extraction_note=note)
-    return {"id": po_id, "readable": ex.readable, "extraction_method": ex.method, "message": ex.reason,
-            "warnings": ex.warnings}
+    if ocr_later:
+        # The draft and the original PDF are saved; OCR fills the form in the background (see po_service).
+        po_service.start_background_ocr(po_id, data, ex.why or "The PDF has no usable text")
+    return {"id": po_id, "readable": ex.readable, "ocr_pending": ocr_later, "extraction_method": ex.method,
+            "message": note, "warnings": ex.warnings}
 
 
 @router.put("/pos/{po_id}")

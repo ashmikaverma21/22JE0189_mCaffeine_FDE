@@ -17,7 +17,10 @@ TIMEOUT_SECONDS = 90
 
 
 def enabled() -> bool:
-    return os.environ.get("OCR_ENABLED", "true").lower() in ("1", "true", "yes")
+    # Off unless asked for: on Render's free 512 MB instance the OCR child pushed the instance over its memory
+    # limit (Render restarted it), so the live site uses manual entry for unreadable PDFs. Turn on where the
+    # machine has >= 1 GB of RAM.
+    return os.environ.get("OCR_ENABLED", "false").lower() in ("1", "true", "yes")
 
 
 def run_ocr(data: bytes) -> tuple[list[dict] | None, str]:

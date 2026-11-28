@@ -56,6 +56,7 @@ class Extraction:
     fields: dict = field(default_factory=dict)
     line_items: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    why: str = ""                     # for unreadable PDFs: why the text layer wasn't usable
 
 
 # ---------- readability ----------
@@ -171,21 +172,30 @@ def extract_po(data: bytes, allow_ocr: bool = True) -> Extraction:
     why = ("This PDF has no text layer (it looks like a scan or photo)" if no_text
            else "The text inside this PDF is garbled (it happens with some scanned or re-printed PDFs)")
     if allow_ocr:
-        ocr_words, fail = ocr.run_ocr(data)
-        if ocr_words:
-            tokens = _ocr_words_to_tokens(ocr_words)
-            if _is_readable(" ".join(t["text"] for t in tokens)):
-                ex = Extraction(True, "ocr", f"{why}, so it was read with OCR from the page image. OCR can misread "
-                                             "characters: check every value against the PDF before submitting.")
-                _parse(_lines(tokens), ex, ocr_mode=True)
-                low = sorted({t["text"] for t in tokens if t.get("conf", 1) < LOW_CONFIDENCE})
-                if low:
-                    ex.warnings.append("OCR was unsure about: " + ", ".join(low[:8]) + ".")
-                return ex
-            log.info("ocr text also unreadable")
-        elif fail:
-            log.info("ocr not used: %s", fail)
-    return Extraction(False, "manual", f"{why}, so it can't be read automatically. Please enter the details by hand.")
+        ex = extract_with_ocr(data, why)
+        if ex.readable:
+            return ex
+    return Extraction(False, "manual", f"{why}, so it can't be read automatically. Please enter the details by hand.",
+                      why=why)
+
+
+def extract_with_ocr(data: bytes, why: str = "The PDF has no usable text") -> Extraction:
+    """Read the page image with OCR (slow on the free tier: ~25 s, so uploads run it in the background)."""
+    ocr_words, fail = ocr.run_ocr(data)
+    if ocr_words:
+        tokens = _ocr_words_to_tokens(ocr_words)
+        if _is_readable(" ".join(t["text"] for t in tokens)):
+            ex = Extraction(True, "ocr", f"{why}, so it was read with OCR from the page image. OCR can misread "
+                                         "characters: check every value against the PDF before submitting.")
+            _parse(_lines(tokens), ex, ocr_mode=True)
+            low = sorted({t["text"] for t in tokens if t.get("conf", 1) < LOW_CONFIDENCE})
+            if low:
+                ex.warnings.append("OCR was unsure about: " + ", ".join(low[:8]) + ".")
+            return ex
+        log.info("ocr text also unreadable")
+        fail = "the OCR result didn't look like a PO either"
+    log.info("ocr not used: %s", fail)
+    return Extraction(False, "manual", f"{why}, and OCR couldn't read it ({fail}). Please enter the details by hand.")
 
 
 def _parse(rows: list[list[dict]], ex: Extraction, ocr_mode: bool) -> None:

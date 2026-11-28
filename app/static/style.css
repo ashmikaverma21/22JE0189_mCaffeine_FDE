@@ -58,3 +58,6 @@ table.lines td:nth-child(3) { min-width:220px; }
 .history { padding-left:18px; margin:0; font-size:14px; } .history li { margin-bottom:10px; }
 .decide textarea { min-height:44px; }
 hr { border:0; border-top:1px solid var(--line); margin:16px 0; }
+.spinner { display:inline-block; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent;
+  border-radius:50%; animation:spin .8s linear infinite; vertical-align:-1px; margin-right:6px; }
+@keyframes spin { to { transform: rotate(360deg); } }

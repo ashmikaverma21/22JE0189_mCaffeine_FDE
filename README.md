@@ -30,9 +30,11 @@ Free tier: the first request after ~15 min idle takes 30–60 s while Render wak
   - `sample_1_digital.pdf` → all fields and 5 lines, all checks pass.
   - `sample_2_mismatch.pdf` → PO total highlighted: lines add up to ₹1,24,500.00, printed total ₹1,42,500.00; submit blocked.
   - `sample_3_resent.pdf` → refused: "PO number PO-2026-001 already exists" (no owner or contents revealed).
-  - `sample_4_garbled.pdf` → text layer rejected as garbled, then **read with OCR** (optional challenge done):
-    PO-2026-005, 22-11-2026, Green Leaf Naturals, 4 lines, Rs. 1,91,400.00 — all checks pass. If OCR is
-    unavailable or fails, the user gets "can't be read automatically" and an empty form instead.
+  - `sample_4_garbled.pdf` → text layer rejected as garbled → **on the live site:** "can't be read automatically",
+    empty form for manual entry, PDF stored. **OCR (optional challenge) is built and tested** — with
+    `OCR_ENABLED=true` it reads sample 4 fully (PO-2026-005, 22-11-2026, Green Leaf Naturals, 4 lines,
+    Rs. 1,91,400.00, all checks pass) — but it is **switched off on the live free instance**: it worked there once,
+    and Render then reported the instance had exceeded 512 MB. See "Readable vs unreadable PDFs, and OCR".
 
 No seeded sample data: start by uploading the four sample PDFs.
 
@@ -116,9 +118,16 @@ If the text layer passes, it's parsed directly (`extraction_method = text_layer`
   directly below it in the same column.
 - **Shown to the user:** method "OCR", a warning to check every value against the PDF, and the words OCR was
   unsure about (confidence < 0.90).
-- **Fits the free tier:** OCR runs in a **child process** (`app/ocr_worker.py`), one at a time, with a 90 s limit.
-  Measured peak: ~335 MB for the child + ~80 MB for the web app, under Render's 512 MB; if it ever runs out of
-  memory only the child dies and the user enters the PO by hand. 2–3 s per page. `OCR_ENABLED=false` turns it off.
+- **Runs off the request path:** OCR runs in a **child process** (`app/ocr_worker.py`), one at a time, with a 90 s
+  limit, started in a background thread after the upload has already returned; the page shows "Reading the scanned
+  page with OCR…" and refreshes itself when the draft is filled. If the user saves first, their values win and the
+  late OCR result is discarded. Any failure → manual entry.
+- **Why it's off on the live site (`OCR_ENABLED`, default `false`):** locally the child peaks at ~335 MB and the app
+  at ~80 MB (2–3 s per page). On Render's free tier the first version ran OCR inside the upload request: it read
+  sample 4 correctly but took 23 s on the shared CPU, the browser got a 502 from Render's proxy, and Render emailed
+  that the instance exceeded its 512 MB memory limit. I moved OCR to the background (fixes the 502) and turned it off
+  by default (fixes the memory risk): a restart during a review would be worse than manual entry for scans. On an
+  instance with ≥ 1 GB RAM, set `OCR_ENABLED=true`.
 - **Tested on:** sample 4 (garbled layer, different template) and `samples/test_scanned_sample1.pdf` — sample 1
   rasterised, tilted 1.2°, blurred and faded (no text layer at all). Both read completely and pass all checks.
 

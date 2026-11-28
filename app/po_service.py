@@ -169,9 +169,11 @@ def update_po(user: User, po_id: int, raw: dict) -> dict:
             # Conditional update: protects against a submit happening between our read and this write.
             row = conn.execute(
                 "UPDATE purchase_orders SET po_number=%s, po_date=%s, vendor_name=%s, document_total=%s, "
+                # A save while OCR is still running wins: the pending OCR result is then discarded.
+                "extraction_note = CASE WHEN extraction_note=%s THEN %s ELSE extraction_note END, "
                 "updated_at=now() WHERE id=%s AND created_by=%s AND status IN ('DRAFT','REJECTED') RETURNING id",
                 (clean["po_number"], clean["po_date"], clean["vendor_name"], clean["document_total"],
-                 po_id, user.id)).fetchone()
+                 OCR_PENDING, "Entered by hand (saved before OCR finished).", po_id, user.id)).fetchone()
             if row is None:
                 raise conflict("This PO changed while you were editing. Reload the page.")
             _write_lines(conn, po_id, clean["line_items"])
@@ -242,3 +244,60 @@ def pdf_link(user: User, po_id: int) -> str:
         return storage.signed_url(po["pdf_path"])
     except storage.StorageError as e:
         raise AppError(502, str(e))
+
+
+# ---------- background OCR ----------
+
+OCR_PENDING = "Reading the scanned page with OCR… this takes up to a minute on the free server. The form fills in by itself."
+
+
+def start_background_ocr(po_id: int, data: bytes, why: str) -> None:
+    """OCR takes ~25 s on Render's free CPU, longer than its proxy waits, so the upload returns at once and this
+    thread fills the draft in afterwards."""
+    import threading
+    threading.Thread(target=_fill_from_ocr, args=(po_id, data, why), daemon=True, name=f"ocr-po-{po_id}").start()
+
+
+def _fill_from_ocr(po_id: int, data: bytes, why: str) -> None:
+    from app.extract import extract_with_ocr, to_raw_payload
+
+    try:
+        ex = extract_with_ocr(data, why)
+        with db.get_conn() as conn:
+            if not ex.readable:
+                conn.execute("UPDATE purchase_orders SET extraction_note=%s WHERE id=%s AND extraction_note=%s",
+                             (ex.reason, po_id, OCR_PENDING))
+                return
+            clean, fmt = clean_payload(to_raw_payload(ex))
+            for key in fmt:
+                if "." not in key:
+                    clean[key] = None
+            note = ex.reason + ("" if not ex.warnings else " " + " ".join(ex.warnings))
+            try:
+                with conn.transaction():
+                    # Only fill a draft nobody has touched yet: never overwrite what a user typed meanwhile.
+                    row = conn.execute(
+                        "UPDATE purchase_orders SET po_number=%s, po_date=%s, vendor_name=%s, document_total=%s, "
+                        "extraction_method='ocr', extraction_note=%s, updated_at=now() "
+                        "WHERE id=%s AND status='DRAFT' AND extraction_note=%s RETURNING id",
+                        (clean["po_number"], clean["po_date"], clean["vendor_name"], clean["document_total"],
+                         note, po_id, OCR_PENDING)).fetchone()
+                    if row is None:
+                        log.info("ocr result for po=%s discarded: draft already edited", po_id)
+                        return
+                    _write_lines(conn, po_id, clean["line_items"])
+            except pg_errors.UniqueViolation:
+                conn.execute(
+                    "UPDATE purchase_orders SET extraction_note=%s WHERE id=%s AND extraction_note=%s",
+                    (f"OCR read PO number {clean['po_number']}, which already exists. Check whether this PO was "
+                     "already entered; if it's a different PO, enter the details by hand.", po_id, OCR_PENDING))
+                return
+        log.info("ocr filled po=%s number=%s lines=%d", po_id, clean["po_number"], len(clean["line_items"]))
+    except Exception:  # noqa: BLE001 - background job: log, and leave the draft for manual entry
+        log.exception("background ocr failed for po=%s", po_id)
+        try:
+            with db.get_conn() as conn:
+                conn.execute("UPDATE purchase_orders SET extraction_note=%s WHERE id=%s AND extraction_note=%s",
+                             ("OCR failed on the server. Please enter the details by hand.", po_id, OCR_PENDING))
+        except Exception:  # noqa: BLE001
+            pass

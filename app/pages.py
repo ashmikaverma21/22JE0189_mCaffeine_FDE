@@ -84,4 +84,5 @@ def po_detail(request: Request, po_id: int):
         "user": user, "po": po, "report": report, "fe": report["field_errors"],
         "can_edit": po_service.can_edit(user, po), "can_decide": po_service.can_decide(user, po),
         "own_submitted": po["created_by"] == user.id and po["status"] == "SUBMITTED" and user.is_approver,
+        "ocr_pending": po["extraction_note"] == po_service.OCR_PENDING and po["status"] == "DRAFT",
     })

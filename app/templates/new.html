@@ -27,7 +27,7 @@ document.getElementById("upload-form")?.addEventListener("submit", async (e) => 
   if (!f) return;
   if (f.size > 5 * 1024 * 1024) { flash("That file is larger than 5 MB.", "error"); return; }
   const btn = document.getElementById("upload-btn");
-  btn.disabled = true; btn.textContent = "Reading…";
+  btn.disabled = true; btn.textContent = "Uploading…";
   const fd = new FormData(); fd.append("file", f);
   const r = await api("/api/pos/upload", { method: "POST", body: fd });
   btn.disabled = false; btn.textContent = "Upload and read";
