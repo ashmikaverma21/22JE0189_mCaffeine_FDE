@@ -1,6 +1,6 @@
 # PEP Brands — Purchase Order Tool
 
-**Admission number:** 22JE0189  **Name:** _FULL NAME_
+**Name:** Ashmika Verma  **Admission number:** 22JE0189
 
 A small internal web app that replaces the inbox-and-spreadsheet PO process: upload a PO PDF, the tool reads it
 and checks the numbers, the creator fixes anything flagged and submits, and a Finance Approver (never the creator)
@@ -30,11 +30,12 @@ Free tier: the first request after ~15 min idle takes 30–60 s while Render wak
   - `sample_1_digital.pdf` → all fields and 5 lines, all checks pass.
   - `sample_2_mismatch.pdf` → PO total highlighted: lines add up to ₹1,24,500.00, printed total ₹1,42,500.00; submit blocked.
   - `sample_3_resent.pdf` → refused: "PO number PO-2026-001 already exists" (no owner or contents revealed).
-  - `sample_4_garbled.pdf` → text layer rejected as garbled → **on the live site:** "can't be read automatically",
-    empty form for manual entry, PDF stored. **OCR (optional challenge) is built and tested** — with
-    `OCR_ENABLED=true` it reads sample 4 fully (PO-2026-005, 22-11-2026, Green Leaf Naturals, 4 lines,
-    Rs. 1,91,400.00, all checks pass) — but it is **switched off on the live free instance**: it worked there once,
-    and Render then reported the instance had exceeded 512 MB. See "Readable vs unreadable PDFs, and OCR".
+  - `sample_4_garbled.pdf` → text layer rejected as garbled → "can't be read automatically", empty form for
+    manual entry, PDF stored. Never filled with garbage.
+- **Optional OCR challenge: built and tested, switched off on the live site.** With `OCR_ENABLED=true` it reads
+  sample 4 completely (PO-2026-005, 22-11-2026, Green Leaf Naturals, 4 lines, Rs. 1,91,400.00, all checks pass) and
+  a tilted image-only scan of sample 1. It ran on Render once, then Render reported the 512 MB limit exceeded, so it
+  is off there — see "Readable vs unreadable PDFs, and OCR".
 
 No seeded sample data: start by uploading the four sample PDFs.
 
@@ -59,7 +60,8 @@ flowchart LR
 2. **Backend, auth**: `current_user` decodes the JWT and reloads the user from the DB → **401** if missing/invalid.
 3. **Backend, validation**: reads at most 5 MB + 1 byte (→ 400 if larger) and checks the file starts with `%PDF-`.
 4. **Backend, extraction** (`extract.py`): pdfplumber reads words with positions → readability gate → header regexes →
-   line-item table. Unreadable → nothing is filled in, a clear message is saved instead.
+   line-item table. Unreadable → nothing is filled in, a clear message is saved instead (with `OCR_ENABLED=true`,
+   OCR then fills the draft in a background thread after the response has gone back — step 7 never waits for it).
 5. **Database** (one transaction, `po_service.create_po`): `require_creator` (403 for approver-only users) → INSERT the
    DRAFT (the UNIQUE constraint on `po_number` refuses a duplicate here, *before* anything is uploaded → **409**) →
    INSERT line items → INSERT `CREATE` history row.
@@ -104,39 +106,45 @@ Two clicks at once: only one row update matches; the other gets 409. The history
    3 PO keywords (PURCHASE, ORDER, TOTAL, DATE, QTY, VENDOR/SUPPLIER, PRICE/RATE, AMOUNT) must appear. Sample 4 has
    plenty of text, but it's `×¸÷ ¿«°×¦¶…` (a font with a broken character map) → far below 90 %, no keywords.
 
-If the text layer passes, it's parsed directly (`extraction_method = text_layer`). If not, **OCR** runs:
+If the text layer passes, it's parsed directly (`extraction_method = text_layer`). If not, the user gets the
+manual-entry message — or, with `OCR_ENABLED=true`, **OCR** (`app/ocr.py`, `app/ocr_worker.py`):
 
-- **How:** the page is rendered to a grayscale image at 100 DPI (pypdfium2) and read by **RapidOCR** (PP-OCRv4
-  detection + recognition models on onnxruntime, pip-installable, models bundled, runs on CPU on our own server —
-  supplier documents never leave it). Each text box comes back with its position and a confidence score.
-- **Deskew:** scans are tilted, so one printed row drifts in y. The median slope of the text boxes is measured and
-  removed before rows are grouped (a 1.2° tilt shifts a row ~10 pt across the page — enough to break the table).
-- **Same parser, same checks:** OCR words are converted to the same (text, x, y) shape as pdfplumber's, then go
-  through the same header/table parser and the same server checks. The OCR text must also pass the readability gate.
-  OCR drops spaces (`Purchase OrderNo.`, `GreenLeafNaturals`), so labels allow missing spaces and vendor/description
-  are re-spaced. Sample 4's template prints values *under* their labels, so a label found alone takes the value
-  directly below it in the same column.
-- **Shown to the user:** method "OCR", a warning to check every value against the PDF, and the words OCR was
-  unsure about (confidence < 0.90).
-- **Runs off the request path:** OCR runs in a **child process** (`app/ocr_worker.py`), one at a time, with a 90 s
-  limit, started in a background thread after the upload has already returned; the page shows "Reading the scanned
-  page with OCR…" and refreshes itself when the draft is filled. If the user saves first, their values win and the
-  late OCR result is discarded. Any failure → manual entry.
-- **Why it's off on the live site (`OCR_ENABLED`, default `false`):** locally the child peaks at ~335 MB and the app
-  at ~80 MB (2–3 s per page). On Render's free tier the first version ran OCR inside the upload request: it read
-  sample 4 correctly but took 23 s on the shared CPU, the browser got a 502 from Render's proxy, and Render emailed
-  that the instance exceeded its 512 MB memory limit. I moved OCR to the background (fixes the 502) and turned it off
-  by default (fixes the memory risk): a restart during a review would be worse than manual entry for scans. On an
-  instance with ≥ 1 GB RAM, set `OCR_ENABLED=true`.
-- **Tested on:** sample 4 (garbled layer, different template) and `samples/test_scanned_sample1.pdf` — sample 1
-  rasterised, tilted 1.2°, blurred and faded (no text layer at all). Both read completely and pass all checks.
+- **How:** render the page to a grayscale image (pypdfium2, 100 DPI) → **RapidOCR** (PP-OCRv4 detection +
+  recognition on onnxruntime, pip-installable, runs on our own server — supplier documents never leave it) → text
+  boxes with positions and confidence → **deskew** (median slope of the boxes is removed; a 1.2° tilt shifts a row
+  ~10 pt, enough to break the table) → the **same parser and the same server checks** as the text layer. Labels
+  tolerate OCR's missing spaces (`Purchase OrderNo.`), names are re-spaced (`GreenLeafNaturals`), and a label found
+  alone takes the value printed under it (sample 4's boxed template). The user sees method "OCR", a warning to
+  check every value, and the words OCR was unsure about (confidence < 0.90).
+- **Safe by design:** a child process, one at a time, 90 s limit, started *after* the upload has returned; the page
+  shows "Reading… " and refreshes itself. If the user saves first, their values win and the late result is
+  discarded. Any failure → manual entry.
+- **Why it's off live:** the first version ran OCR inside the request — on Render's shared CPU it took 23 s (the
+  browser got a 502 from Render's proxy) and Render then emailed that the instance exceeded 512 MB (app ~95 MB +
+  OCR child ~335 MB). I moved it to the background and made it opt-in: a restart during a review is worse than manual
+  entry for scans. Measured since: OCR-ing the page in horizontal strips with the detector's upscaling disabled cuts
+  the peak to ~190 MB (100 DPI) / ~220 MB (150 DPI) with the same result on sample 4 — the next step to turn it on
+  for the free tier.
 
-**Where OCR fails / what it gets wrong:** look-alike characters (`0/O`, `1/l/I`, `5/S`, `8/B`), `₹` read as `2`
-(₹120 → 2120), dropped decimal points (245.50 → 24550), merged or split words, faint or handwritten text, stamps over
-numbers, tilts above 5° (deskew is skipped rather than guessed), 100 DPI is too low for small print on real scans
-(the free tier's memory is the limit; 200 DPI needs ~640 MB). Almost every numeric misread breaks
-qty × price = line total or the PO total, so the checks highlight it and the human fixes it — OCR output is never
-trusted more than the text layer.
+**Where OCR fails:** look-alikes (`0/O`, `1/l/I`, `5/S`, `8/B`), `₹` read as `2` (₹120 → 2120), lost decimal points
+(245.50 → 24550), merged/split words, faint or handwritten text, stamps over numbers, tilts above 5° (deskew is
+skipped rather than guessed), small print at 100 DPI. Nearly every numeric misread breaks qty × price = line total or
+the PO total, so the checks highlight it for the human — OCR output is never trusted more than a text layer.
+
+## Finding a failure: health check, logs, config
+
+What I'd do for "Approve is failing and 12 POs are due by noon" — and what actually happened while deploying this:
+
+1. **`/health`** — is the app up *and* the database reachable? A 503 logs the real cause on the same line
+   (`| cause: password authentication failed / ECIRCUITBREAKER / timeout [host=… port=… user=…]`, never the password).
+2. **Logs** (Render → Logs): every request has one line with a request id (`rid=…`), status and time; refusals log the
+   rule (`refused POST /api/pos/7/approve -> 409: This PO is APPROVED…`), crashes log a stack trace under the same
+   `rid` the user saw in the friendly message. Search the user's `ref` id, or `refused` / `ERROR`.
+3. **Config** (Render → Environment): compare names with `.env.example`. Real incidents today: `DATABASE_URL` missing
+   the password (health 503, then Supabase's pooler blocked us for repeated failed logins — the app now backs off);
+   wrong storage key (`storage upload rejected … Invalid Compact JWS` → uploads refused cleanly, no half-saved PO).
+4. If Approve itself returns 403/409 for everyone, it's a rule doing its job (wrong role, own PO, already decided) —
+   the log line says which.
 
 ## Messy input handled
 
@@ -154,7 +162,7 @@ trusted more than the text layer.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # fill in DATABASE_URL, JWT_SECRET, SUPABASE_URL, SUPABASE_SERVICE_KEY
+cp .env.example .env          # fill in DATABASE_URL, JWT_SECRET, SUPABASE_URL, SUPABASE_SERVICE_KEY (OCR_ENABLED optional)
 # once, in the Supabase SQL editor (or psql): run sql/schema.sql, then sql/seed_users.sql
 uvicorn app.main:app --reload
 # tests (needs the app running against a fresh DB with the seed users):
@@ -180,20 +188,19 @@ and Supabase's direct host is IPv6-only.
 - **Supabase Storage via its REST API** with the service key on the server only; RLS is enabled with no policies, so
   Supabase's public REST API can't read our tables.
 - Duplicate check is the **database's UNIQUE constraint**, not an app-level lookup (no race between two uploads).
-- Tests: `tests/test_rules.py` — 13 end-to-end tests over HTTP for every permission rule, the checks and all four
-  samples; `tests/test_extract.py` — 25 offline tests for money/date parsing, the checks, every sample PDF, a second
-  PO template and a simulated tilted scan (`scripts/make_test_pdfs.py` generates the extra PDFs).
+- Tests (39, all passing): `tests/test_rules.py` — 14 end-to-end tests over HTTP for every permission rule, the
+  checks, all four samples and OCR-vs-user-edit; `tests/test_extract.py` — 25 offline tests for money/date parsing,
+  the checks, every sample PDF, a second PO template and a simulated tilted scan (`scripts/make_test_pdfs.py`).
 
 ## Known limitations / next steps
 
-- OCR at 100 DPI (free-tier memory) and one page at a time; real phone photos with perspective or heavy shadows will
-  often fall back to manual entry. Parser tuned on the given template families; a very different layout may need
-  manual fixes — the checks still catch wrong numbers.
+- OCR is off on the live free instance (memory); scans are entered by hand there. Parser tuned on the given template
+  families; a very different layout may need manual fixes — the checks still catch wrong numbers.
 - If the DB commit fails *after* the storage upload succeeded, an orphan PDF can remain in the bucket (harmless;
   a nightly cleanup would remove it).
 - Replacing the PDF on an existing draft isn't supported (create a new PO instead).
 - No password reset / user admin UI (users are seeded by SQL). No rate limiting on login.
-- Next: higher-DPI OCR on a paid instance, email notification to approvers, CSV export for Finance, vendor master data
+- Next: strip-based OCR (measured ~190 MB) switched on live, email notification to approvers, CSV export for Finance, vendor master data
   to catch misspelt vendor names.
 - **Free-tier note:** Supabase pauses a project after ~7 days without activity — resume it from the Supabase
   dashboard (Project → Restore); Render sleeps after 15 min idle and wakes on the next request.
