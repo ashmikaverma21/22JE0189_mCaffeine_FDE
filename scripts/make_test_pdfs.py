@@ -40,3 +40,18 @@ boxed_template(f"{out}/test_month_name_date.pdf", "OR-88812", "5 Dec 2026", "INR
     ("CT-9", "Shipper Carton 5-ply", "400", "INR 30", "INR 12,000"),
 ])
 print("written to", out)
+
+
+def scanned_copy(src_pdf, out_pdf, angle=1.2):
+    """Simulate a scan: rasterise a digital PO, tilt it, grey it, save as an image-only PDF (no text layer)."""
+    import pypdfium2 as pdfium
+    from PIL import ImageFilter
+    img = pdfium.PdfDocument(src_pdf)[0].render(scale=150 / 72, grayscale=True).to_pil()
+    img = img.rotate(angle, expand=True, fillcolor=255).filter(ImageFilter.GaussianBlur(0.6))
+    img = img.point(lambda p: min(255, int(p * 0.85 + 30)))          # faint, low-contrast
+    img.save(out_pdf, "PDF", resolution=150)
+
+
+if __name__ == "__main__" and len(sys.argv) > 1:
+    scanned_copy(f"{out}/sample_1_digital.pdf", f"{out}/test_scanned_sample1.pdf")
+    print("scanned copy written")

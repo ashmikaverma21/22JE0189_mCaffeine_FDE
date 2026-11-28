@@ -195,9 +195,12 @@ def test_samples_upload(users):
     assert r3.status_code == 409 and "already exists" in r3.json()["detail"]
 
     r4 = _upload(c1, "sample_4_garbled.pdf")
-    assert r4.status_code == 201 and not r4.json()["readable"]
+    assert r4.status_code == 201
     po4 = c1.get(f"/api/pos/{r4.json()['id']}").json()
-    assert po4["po_number"] is None and po4["line_items"] == [] and po4["extraction_method"] == "manual"
+    if r4.json()["readable"]:          # OCR available: read from the page image, never from the garbled text
+        assert po4["extraction_method"] == "ocr" and po4["po_number"] == "PO-2026-005" and po4["checks"]["ok"]
+    else:                              # no OCR: empty form for manual entry, never garbage
+        assert po4["po_number"] is None and po4["line_items"] == [] and po4["extraction_method"] == "manual"
 
 
 def test_upload_rejects_non_pdf(users):

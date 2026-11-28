@@ -59,9 +59,33 @@ def test_sample_3_same_number_as_sample_1():
     assert clean["po_number"] == "PO-2026-001" and clean["po_date"] == date(2026, 11, 15)
 
 
-def test_sample_4_garbled_is_unreadable():
-    ex = extract_po((SAMPLES / "sample_4_garbled.pdf").read_bytes())
-    assert not ex.readable and ex.fields == {} and ex.line_items == []
+def test_sample_4_text_layer_is_rejected_as_garbled():
+    ex = extract_po((SAMPLES / "sample_4_garbled.pdf").read_bytes(), allow_ocr=False)
+    assert not ex.readable and ex.method == "manual" and ex.fields == {} and ex.line_items == []
+
+
+try:
+    import rapidocr_onnxruntime  # noqa: F401
+    HAS_OCR = True
+except Exception:  # noqa: BLE001
+    HAS_OCR = False
+needs_ocr = pytest.mark.skipif(not HAS_OCR, reason="OCR engine not installed")
+
+
+@needs_ocr
+def test_sample_4_read_with_ocr():
+    ex, clean, fmt, rep = _read("sample_4_garbled.pdf")
+    assert ex.method == "ocr" and rep["ok"], rep
+    assert clean["po_number"] == "PO-2026-005" and clean["po_date"] == date(2026, 11, 22)
+    assert clean["vendor_name"] == "Green Leaf Naturals" and clean["document_total"] == Decimal("191400.00")
+    assert [ln["sku"] for ln in clean["line_items"]] == ["HY-305", "HY-311", "MC-042", "HY-320"]
+
+
+@needs_ocr
+def test_tilted_image_only_scan_read_with_ocr():
+    ex, clean, fmt, rep = _read("test_scanned_sample1.pdf")
+    assert ex.method == "ocr" and rep["ok"]
+    assert clean["po_number"] == "PO-2026-001" and len(clean["line_items"]) == 5
 
 
 def test_other_template_with_sr_column_and_grand_total():

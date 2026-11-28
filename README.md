@@ -30,8 +30,9 @@ Free tier: the first request after ~15 min idle takes 30–60 s while Render wak
   - `sample_1_digital.pdf` → all fields and 5 lines, all checks pass.
   - `sample_2_mismatch.pdf` → PO total highlighted: lines add up to ₹1,24,500.00, printed total ₹1,42,500.00; submit blocked.
   - `sample_3_resent.pdf` → refused: "PO number PO-2026-001 already exists" (no owner or contents revealed).
-  - `sample_4_garbled.pdf` → "can't be read automatically", empty form for manual entry, PDF still stored.
-  - OCR (optional challenge) not attempted — see "Readable vs unreadable PDFs".
+  - `sample_4_garbled.pdf` → text layer rejected as garbled, then **read with OCR** (optional challenge done):
+    PO-2026-005, 22-11-2026, Green Leaf Naturals, 4 lines, Rs. 1,91,400.00 — all checks pass. If OCR is
+    unavailable or fails, the user gets "can't be read automatically" and an empty form instead.
 
 No seeded sample data: start by uploading the four sample PDFs.
 
@@ -92,24 +93,41 @@ Two clicks at once: only one row update matches; the other gets 409. The history
 **Append-only history:** no update/delete endpoint exists, and a Postgres trigger raises an error on any `UPDATE` or
 `DELETE` of `po_history` (`sql/schema.sql`). Times are the DB server's `now()`, not the browser's.
 
-## Readable vs unreadable PDFs
+## Readable vs unreadable PDFs, and OCR
 
-`extract.extract_po` decides in two steps, and checks whether the text *makes sense*, not just how much there is:
+`extract.extract_po` checks whether the text *makes sense*, not just how much there is:
 
-1. **Is there a text layer?** Fewer than 30 characters → it's a scan/photo → manual entry.
+1. **Is there a text layer?** Fewer than 30 characters → scan/photo.
 2. **Is the text real?** Share of normal characters (letters, digits, ₹, punctuation) must be ≥ 90 % **and** at least
-   3 PO keywords (PURCHASE, ORDER, TOTAL, DATE, QTY, VENDOR, PRICE, AMOUNT, PO) must appear. Sample 4 has plenty of
-   text, but it's `×¸÷ ¿«°×¦¶…` (a font with a broken character map) → ratio far below 90 %, no keywords → unreadable.
+   3 PO keywords (PURCHASE, ORDER, TOTAL, DATE, QTY, VENDOR/SUPPLIER, PRICE/RATE, AMOUNT) must appear. Sample 4 has
+   plenty of text, but it's `×¸÷ ¿«°×¦¶…` (a font with a broken character map) → far below 90 %, no keywords.
 
-Unreadable PDFs are still stored, the form is left empty (never filled with garbage), and the user sees why.
+If the text layer passes, it's parsed directly (`extraction_method = text_layer`). If not, **OCR** runs:
 
-**How I'd add OCR:** when the gate above fails, render each page to an image at 300 DPI (pypdfium2, already
-installed), deskew and threshold it, run Tesseract (`eng`, `--psm 6`), rebuild word boxes from Tesseract's TSV output
-and feed them to the *same* `_header`/`_line_items` parser, saving `extraction_method='ocr'`. Typical OCR mistakes
-(`O`↔`0`, `l`↔`1`, `₹` read as `2`, dropped decimal points) are exactly what the existing checks catch: a misread
-digit breaks qty × price = line total or the PO total, so the field is highlighted for the human. I'd also keep
-Tesseract's per-word confidence and highlight low-confidence fields. It needs a Docker deploy on Render (Tesseract is
-a system package) and more RAM than the 512 MB free tier comfortably gives, which is why I left it out.
+- **How:** the page is rendered to a grayscale image at 100 DPI (pypdfium2) and read by **RapidOCR** (PP-OCRv4
+  detection + recognition models on onnxruntime, pip-installable, models bundled, runs on CPU on our own server —
+  supplier documents never leave it). Each text box comes back with its position and a confidence score.
+- **Deskew:** scans are tilted, so one printed row drifts in y. The median slope of the text boxes is measured and
+  removed before rows are grouped (a 1.2° tilt shifts a row ~10 pt across the page — enough to break the table).
+- **Same parser, same checks:** OCR words are converted to the same (text, x, y) shape as pdfplumber's, then go
+  through the same header/table parser and the same server checks. The OCR text must also pass the readability gate.
+  OCR drops spaces (`Purchase OrderNo.`, `GreenLeafNaturals`), so labels allow missing spaces and vendor/description
+  are re-spaced. Sample 4's template prints values *under* their labels, so a label found alone takes the value
+  directly below it in the same column.
+- **Shown to the user:** method "OCR", a warning to check every value against the PDF, and the words OCR was
+  unsure about (confidence < 0.90).
+- **Fits the free tier:** OCR runs in a **child process** (`app/ocr_worker.py`), one at a time, with a 90 s limit.
+  Measured peak: ~335 MB for the child + ~80 MB for the web app, under Render's 512 MB; if it ever runs out of
+  memory only the child dies and the user enters the PO by hand. 2–3 s per page. `OCR_ENABLED=false` turns it off.
+- **Tested on:** sample 4 (garbled layer, different template) and `samples/test_scanned_sample1.pdf` — sample 1
+  rasterised, tilted 1.2°, blurred and faded (no text layer at all). Both read completely and pass all checks.
+
+**Where OCR fails / what it gets wrong:** look-alike characters (`0/O`, `1/l/I`, `5/S`, `8/B`), `₹` read as `2`
+(₹120 → 2120), dropped decimal points (245.50 → 24550), merged or split words, faint or handwritten text, stamps over
+numbers, tilts above 5° (deskew is skipped rather than guessed), 100 DPI is too low for small print on real scans
+(the free tier's memory is the limit; 200 DPI needs ~640 MB). Almost every numeric misread breaks
+qty × price = line total or the PO total, so the checks highlight it and the human fixes it — OCR output is never
+trusted more than the text layer.
 
 ## Messy input handled
 
@@ -148,22 +166,25 @@ and Supabase's direct host is IPv6-only.
 - **bcrypt** directly (passlib is unmaintained). **PyJWT** session in an `httpOnly`, `SameSite=Lax`, `Secure` cookie;
   the same token works as `Authorization: Bearer` for API testing. The user is reloaded from the DB on every request,
   so role changes apply immediately.
-- **pdfplumber** for word positions (needed for line items and wrapped descriptions). No AI model: supplier documents
-  never leave our infrastructure, and the result is deterministic and explainable.
+- **pdfplumber** for word positions (needed for line items and wrapped descriptions); **RapidOCR** (onnxruntime) for
+  the OCR fallback. No LLM / cloud OCR: supplier documents never leave our server, and the result is explainable.
 - **Supabase Storage via its REST API** with the service key on the server only; RLS is enabled with no policies, so
   Supabase's public REST API can't read our tables.
 - Duplicate check is the **database's UNIQUE constraint**, not an app-level lookup (no race between two uploads).
-- Tests: `tests/test_rules.py` — 13 end-to-end tests over HTTP for every permission rule, the checks and all four samples.
+- Tests: `tests/test_rules.py` — 13 end-to-end tests over HTTP for every permission rule, the checks and all four
+  samples; `tests/test_extract.py` — 25 offline tests for money/date parsing, the checks, every sample PDF, a second
+  PO template and a simulated tilted scan (`scripts/make_test_pdfs.py` generates the extra PDFs).
 
 ## Known limitations / next steps
 
-- No OCR (see above). Parser tuned on the given template family; a very different layout may need manual fixes —
-  the checks still catch wrong numbers.
+- OCR at 100 DPI (free-tier memory) and one page at a time; real phone photos with perspective or heavy shadows will
+  often fall back to manual entry. Parser tuned on the given template families; a very different layout may need
+  manual fixes — the checks still catch wrong numbers.
 - If the DB commit fails *after* the storage upload succeeded, an orphan PDF can remain in the bucket (harmless;
   a nightly cleanup would remove it).
 - Replacing the PDF on an existing draft isn't supported (create a new PO instead).
 - No password reset / user admin UI (users are seeded by SQL). No rate limiting on login.
-- Next: OCR via Docker + Tesseract, email notification to approvers, CSV export for Finance, vendor master data
+- Next: higher-DPI OCR on a paid instance, email notification to approvers, CSV export for Finance, vendor master data
   to catch misspelt vendor names.
 - **Free-tier note:** Supabase pauses a project after ~7 days without activity — resume it from the Supabase
   dashboard (Project → Restore); Render sleeps after 15 min idle and wakes on the next request.
