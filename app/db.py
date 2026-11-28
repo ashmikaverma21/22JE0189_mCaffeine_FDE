@@ -20,6 +20,8 @@ def open_pool() -> None:
         open=False,
         # prepare_threshold=None keeps us safe if a pgbouncer transaction pooler is used
         kwargs={"row_factory": dict_row, "prepare_threshold": None, "connect_timeout": 5},
+        # Back off between failed reconnects instead of retrying every second forever.
+        reconnect_timeout=3600,
     )
     # Don't block startup if the DB is down: /health will report it instead.
     _pool.open(wait=False)
@@ -45,7 +47,22 @@ def ping() -> bool:
         return conn.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
 
 
+_last_diag: tuple[float, str] = (0.0, "")
+
+
 def diagnose() -> str:
+    """Rate-limited to one real attempt a minute: hammering a pooler with failing logins makes it
+    block us (Supabase's ECIRCUITBREAKER), so we reuse the last answer in between."""
+    global _last_diag
+    import time
+    if time.monotonic() - _last_diag[0] < 60:
+        return _last_diag[1] + " (cached)"
+    msg = _diagnose_once()
+    _last_diag = (time.monotonic(), msg)
+    return msg
+
+
+def _diagnose_once() -> str:
     """When the pool can't connect it only says 'couldn't get a connection'. Open one direct connection
     to get Postgres's real reason (bad password, unknown host, timeout...). The message never contains
     the password."""
@@ -63,4 +80,5 @@ def diagnose() -> str:
             c.execute("SELECT 1")
         return f"direct connection OK ({where}); the pool may still be starting"
     except Exception as e:  # noqa: BLE001
-        return f"{type(e).__name__}: {str(e).strip()} [{where}]"
+        first = str(e).strip().splitlines()[0] if str(e).strip() else ""
+        return f"{type(e).__name__}: {first} [{where}]"
