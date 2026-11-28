@@ -21,12 +21,14 @@ def _base_and_headers():
     s = get_settings()
     if not (s.supabase_url and s.supabase_service_key):
         raise StorageError("Storage is not configured (SUPABASE_URL / SUPABASE_SERVICE_KEY missing).")
-    key = s.supabase_service_key.strip()
+    key = s.supabase_service_key.strip().strip('"').strip("'")
     headers = {"apikey": key}
-    if not key.startswith("sb_"):
+    if key.startswith("eyJ"):
         # Legacy service_role key is a JWT and also goes in the Authorization header.
         # New-style sb_secret_ keys are not JWTs and must only be sent as `apikey`.
         headers["Authorization"] = f"Bearer {key}"
+    elif not key.startswith("sb_secret_"):
+        log.warning("SUPABASE_SERVICE_KEY doesn't look like a service_role (eyJ...) or secret (sb_secret_...) key")
     return s.supabase_url.rstrip("/") + "/storage/v1", s.storage_bucket, headers
 
 
